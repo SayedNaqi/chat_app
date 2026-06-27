@@ -43,60 +43,10 @@ const upload = multer({
 });
 
 let db;
+const DB_PATH = path.join(__dirname, 'chat.db');
 const colors = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4', '#FFEAA7', '#DDA0DD', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E9'];
 
-// راه‌اندازی دیتابیس
-async function initDB() {
-  const SQL = await initSqlJs();
-  db = new SQL.Database();
-  
-  // ایجاد جداول
-  db.run(`
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      username TEXT UNIQUE NOT NULL,
-      password TEXT NOT NULL,
-      display_name TEXT NOT NULL,
-      avatar_color TEXT NOT NULL,
-      push_token TEXT,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  db.run(`
-    CREATE TABLE IF NOT EXISTS messages (
-      id TEXT PRIMARY KEY,
-      sender_id TEXT NOT NULL,
-      receiver_id TEXT,
-      group_id TEXT,
-      content TEXT,
-      type TEXT DEFAULT 'text',
-      file_url TEXT,
-      duration INTEGER,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  db.run(`
-    CREATE TABLE IF NOT EXISTS groups (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      avatar_color TEXT NOT NULL,
-      created_by TEXT NOT NULL,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  db.run(`
-    CREATE TABLE IF NOT EXISTS group_members (
-      group_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY(group_id, user_id)
-    )
-  `);
-  
-  console.log('✅ Database initialized');
-}
-
-// Helper functions for sql.js
+// ========== توابع کمکی دیتابیس ==========
 function dbGet(sql, params = []) {
   const stmt = db.prepare(sql);
   stmt.bind(params);
@@ -124,6 +74,18 @@ function dbRun(sql, params = []) {
   db.run(sql, params);
 }
 
+// ========== ذخیره دیتابیس در فایل ==========
+function saveDB() {
+  try {
+    const data = db.export();
+    const buffer = Buffer.from(data);
+    fs.writeFileSync(DB_PATH, buffer);
+    console.log('💾 Database saved to file');
+  } catch (err) {
+    console.error('❌ Error saving database:', err.message);
+  }
+}
+
 // ========== API Routes ==========
 
 // Signup
@@ -140,6 +102,9 @@ app.post('/api/signup', (req, res) => {
   const color = colors[Math.floor(Math.random() * colors.length)];
   dbRun('INSERT INTO users (id, username, password, display_name, avatar_color) VALUES (?, ?, ?, ?, ?)',
     [id, username, hash, displayName, color]);
+  
+  saveDB(); // ذخیره بعد از تغییر
+  
   res.json({
     success: true,
     user: { id, username, displayName, avatarColor: color }
@@ -162,10 +127,11 @@ app.post('/api/login', (req, res) => {
   });
 });
 
-// ذخیره Push Token
+// Push Token
 app.post('/api/push-token', (req, res) => {
   const { userId, token } = req.body;
   dbRun('UPDATE users SET push_token = ? WHERE id = ?', [token, userId]);
+  saveDB();
   res.json({ success: true });
 });
 
@@ -178,7 +144,7 @@ app.get('/api/users', (req, res) => {
   })));
 });
 
-// تاریخچه پیام‌های خصوصی
+// پیام‌های خصوصی
 app.get('/api/messages/:user1/:user2', (req, res) => {
   const { user1, user2 } = req.params;
   const messages = dbAll(`
@@ -204,6 +170,7 @@ app.post('/api/groups', (req, res) => {
   memberIds.forEach(mid => {
     dbRun('INSERT INTO group_members (group_id, user_id) VALUES (?, ?)', [id, mid]);
   });
+  saveDB();
   res.json({ success: true, group: { id, name, avatarColor: color, createdBy } });
 });
 
@@ -250,7 +217,7 @@ app.post('/api/upload', upload.single('file'), (req, res) => {
   res.json({ success: true, url, filename: req.file.filename });
 });
 
-// ========== ارسال نوتیفیکیشن ==========
+// ========== نوتیفیکیشن ==========
 async function sendPushNotification(pushToken, title, body, data = {}) {
   if (!pushToken) return;
   try {
@@ -261,10 +228,8 @@ async function sendPushNotification(pushToken, title, body, data = {}) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        to: pushToken,
-        title, body, data,
-        sound: 'default',
-        priority: 'high',
+        to: pushToken, title, body, data,
+        sound: 'default', priority: 'high',
       })
     });
   } catch (e) {
@@ -295,6 +260,7 @@ io.on('connection', (socket) => {
     dbRun(`INSERT INTO messages (id, sender_id, receiver_id, content, type, file_url, duration)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [id, senderId, receiverId, content, type, fileUrl || null, duration || null]);
+    saveDB();
 
     const message = {
       id, sender_id: senderId, receiver_id: receiverId,
@@ -323,6 +289,7 @@ io.on('connection', (socket) => {
     dbRun(`INSERT INTO messages (id, sender_id, group_id, content, type, file_url, duration)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [id, senderId, groupId, content, type, fileUrl || null, duration || null]);
+    saveDB();
 
     const sender = dbGet('SELECT display_name FROM users WHERE id = ?', [senderId]);
     const message = {
@@ -361,14 +328,89 @@ io.on('connection', (socket) => {
   });
 });
 
-// راه‌اندازی سرور
+// ========== راه‌اندازی سرور ==========
 const PORT = process.env.PORT || 3000;
+
+async function initDB() {
+  const SQL = await initSqlJs();
+  
+  // بارگذاری از فایل (اگر وجود دارد)
+  if (fs.existsSync(DB_PATH)) {
+    const fileBuffer = fs.readFileSync(DB_PATH);
+    db = new SQL.Database(fileBuffer);
+    console.log('📂 Database loaded from file');
+  } else {
+    db = new SQL.Database();
+    console.log('🆕 New database created');
+  }
+  
+  // ایجاد جداول
+  db.run(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT UNIQUE NOT NULL,
+      password TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      avatar_color TEXT NOT NULL,
+      push_token TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      sender_id TEXT NOT NULL,
+      receiver_id TEXT,
+      group_id TEXT,
+      content TEXT,
+      type TEXT DEFAULT 'text',
+      file_url TEXT,
+      duration INTEGER,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS groups (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      avatar_color TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS group_members (
+      group_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY(group_id, user_id)
+    )
+  `);
+  
+  console.log('✅ Database tables initialized');
+}
+
+// ذخیره خودکار هر 30 ثانیه
+setInterval(saveDB, 30000);
+
+// ذخیره قبل از خروج
+process.on('SIGINT', () => {
+  console.log('\n🛑 Shutting down...');
+  saveDB();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  saveDB();
+  process.exit(0);
+});
+
 initDB().then(() => {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`🚀 Server running on port ${PORT}`);
-    console.log(`📱 Mobile app should connect to: http://YOUR_IP:${PORT}`);
+    console.log(`💾 Database file: ${DB_PATH}`);
   });
 }).catch(err => {
-  console.error('Failed to initialize database:', err);
+  console.error('❌ Failed to initialize database:', err);
   process.exit(1);
 });
