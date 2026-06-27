@@ -1,0 +1,42 @@
+{
+  "expo": {
+    "name": "ChatApp",
+    "slug": "chat-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "برای ضبط پیام صوتی",
+        "NSPhotoLibraryUsageDescription": "برای ارسال عکس",
+        "NSCameraUsageDescription": "برای گرفتن عکس"
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#667eea"
+      },
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO",
+        "READ_EXTERNAL_STORAGE"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "اجازه دسترسی به گالری",
+          "cameraPermission": "اجازه دسترسی به دوربین"
+        }
+      ],
+      [
+        "expo-av",
+        {
+          "microphonePermission": "اجازه دسترسی به میکروفون"
+        }
+      ]
+    ]
+  }
+}
